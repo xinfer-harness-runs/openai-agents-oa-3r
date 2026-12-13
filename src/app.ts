@@ -1,3 +1,5 @@
+import { tunnel } from "./tunnel.js";
+import type { Duplex } from "node:stream";
 import { VoiceRelay } from "./voice.js";
 import { Rooms } from "./rooms.js";
 import { Accounts, emailEnabled, siteKey, normalize } from "./accounts.js";
@@ -27,7 +29,7 @@ export async function createApp(
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
     };
-    if (stopping) return json(503);
+    if (stopping || !store.active) return json(503);
     if (path.startsWith("/test/") && !testMode) return json(404);
     try {
       const publicApi =
@@ -185,7 +187,20 @@ export async function createApp(
         });
       }
       const match = path.match(/^\/test\/tables\/([^/]+)\/(deck|start)$/);
-      const t = match && store.get(match[1]);
+      if (!match) return json(404);
+      const owner = await store.route(match[1]);
+      if (owner && !owner.local) {
+        if (!owner.address || req.headers["x-guandan-forward"])
+          return json(503);
+        const result = await fetch("http://" + owner.address + path, {
+          method: "POST",
+          body,
+          headers: { "x-guandan-forward": "1" },
+          signal: AbortSignal.timeout(3000),
+        });
+        return json(result.status, await result.json());
+      }
+      const t = await store.local(match[1]);
       if (!t?.manual) return json(404);
       if (match![2] === "start") return json((await t.start()) ? 200 : 409);
       if (!validDeck(data.deck)) return json(400);
@@ -201,7 +216,42 @@ export async function createApp(
     }
   });
   const voice = new VoiceRelay(store);
-  const ws = new WebSocketServer({ server, maxPayload: 65536 });
+  const ws = new WebSocketServer({ noServer: true, maxPayload: 65536 });
+  const tunnels = new Map<Duplex, string>();
+  store.onLost = () => {
+    for (const socket of ws.clients) socket.terminate();
+    for (const client of tunnels.keys()) client.destroy();
+  };
+  server.on("upgrade", async (req, client, head) => {
+    client.on("error", () => client.destroy());
+    try {
+      if (stopping || !store.active) return client.destroy();
+      const url = new URL(req.url!, "http://localhost");
+      const owner =
+        url.pathname === "/voice"
+          ? await store.route(url.searchParams.get("id") ?? "")
+          : await store.route("", url.searchParams.get("token") ?? "");
+      if (owner && !owner.local) {
+        if (!owner.address || req.headers["x-guandan-forward"])
+          return client.destroy();
+        req.headers["x-guandan-forward"] = "1";
+        tunnels.set(client, owner.owner);
+        client.once("close", () => tunnels.delete(client));
+        return tunnel(owner.address, req, client, head);
+      }
+      if (owner) await store.local(owner.id);
+      if (stopping || !store.active || client.destroyed)
+        return client.destroy();
+      ws.handleUpgrade(req, client, head, (socket) =>
+        ws.emit("connection", socket, req),
+      );
+    } catch {
+      client.destroy();
+    }
+  });
+  store.onExpired = (ids) => {
+    for (const [client, id] of tunnels) if (ids.has(id)) client.destroy();
+  };
   const sockets = new Map<string, WebSocket>();
   ws.on("connection", (socket, req) => {
     socket.on("error", () => socket.terminate());
@@ -228,7 +278,8 @@ export async function createApp(
     sockets.get(token)?.close(4001);
     sockets.set(token, socket);
     const send = (data: unknown) => {
-      if (socket.bufferedAmount > 256 * 1024) return socket.terminate();
+      if (!store.active || socket.bufferedAmount > 256 * 1024)
+        return socket.terminate();
       if (socket.readyState === WebSocket.OPEN)
         socket.send(JSON.stringify(data));
     };
@@ -241,7 +292,7 @@ export async function createApp(
       }
     });
     socket.on("message", async (raw) => {
-      if (sockets.get(token) !== socket) return;
+      if (!store.active || sockets.get(token) !== socket) return;
       let action: unknown;
       try {
         action = JSON.parse(raw.toString());
@@ -255,7 +306,7 @@ export async function createApp(
   return Object.assign(server, {
     async shutdown(drainMs = 0) {
       stopping = true;
-      for (const socket of ws.clients) socket.terminate();
+      store.onLost();
       await store.stop();
       if (drainMs) await new Promise((resolve) => setTimeout(resolve, drainMs));
       await new Promise<void>((resolve) => server.close(() => resolve()));

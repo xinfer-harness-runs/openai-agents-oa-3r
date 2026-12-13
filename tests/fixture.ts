@@ -8,6 +8,7 @@ const url = new URL(process.env.DATABASE_URL!);
 const schema = "test_" + crypto.randomUUID().replaceAll("-", "");
 const admin = new pg.Client({ connectionString: url.href });
 url.searchParams.set("options", "-c search_path=" + schema);
+export const database = url.href;
 let app: Awaited<ReturnType<typeof createApp>>;
 beforeAll(async () => {
   await admin.connect();
@@ -16,9 +17,11 @@ beforeAll(async () => {
 });
 export async function restart() {
   await app?.shutdown();
-  app = await createApp(true, "OA-2", new Store(url.href));
+  const store = new Store(url.href);
+  app = await createApp(true, "OA-2", store);
   app.listen(0, "127.0.0.1");
   await once(app, "listening");
+  await store.advertise(app.address().port);
   base = "http://127.0.0.1:" + app.address().port;
 }
 afterAll(async () => {

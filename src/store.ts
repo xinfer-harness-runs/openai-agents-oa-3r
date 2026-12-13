@@ -11,6 +11,7 @@ export class Store {
   private sample?: NodeJS.Timeout;
   private running?: Promise<void>;
   private count = 0;
+  onExpired = (ids: Set<string>) => {};
   onLost = () => {};
   get active() {
     return performance.now() < this.validUntil;
@@ -38,11 +39,18 @@ export class Store {
   constructor(
     url = process.env.DATABASE_URL,
     readonly copy = process.env.COPY_NAME || hostname(),
-    readonly address = process.env.COPY_ADDRESS ||
+    public address = process.env.COPY_ADDRESS ||
       "127.0.0.1:" + (process.env.PORT || 3000),
   ) {
     if (!url) throw Error("DATABASE_URL is required");
     this.db = new pg.Pool({ connectionString: url, max: 10 });
+  }
+  async advertise(port: number) {
+    this.address = "127.0.0.1:" + port;
+    await this.db.query("update copies set address=$2 where instance=$1", [
+      this.generation,
+      this.address,
+    ]);
   }
   async transaction<T>(fn: (client: pg.PoolClient) => Promise<T>) {
     const client = await this.db.connect();
@@ -109,7 +117,11 @@ export class Store {
     const start = performance.now();
     await this.transaction(async (db) => {
       await db.query("select pg_advisory_xact_lock(51002)");
-      await db.query("delete from copies where expires<=clock_timestamp()");
+      const expired = await db.query(
+        "delete from copies where expires<=clock_timestamp() returning instance",
+      );
+      if (expired.rowCount)
+        this.onExpired(new Set(expired.rows.map((row) => row.instance)));
       await db.query(
         `insert into copies values($1,$2,$3,$4,$5,clock_timestamp()+interval '5 seconds')
       on conflict(instance) do update set cpu=excluded.cpu,memory=excluded.memory,expires=excluded.expires`,
