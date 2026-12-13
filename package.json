@@ -6,6 +6,7 @@
     "test:unit": "vitest run tests/unit",
     "build": "tsc && esbuild src/web/main.tsx --loader:.woff2=file --asset-names=fonts/[name] --log-level=warning --bundle --sourcemap --define:process.env.NODE_ENV='\"production\"' --outfile=dist/main.js",
     "start": "node dist/server.js",
+    "start:cluster": "node scripts/cluster.mjs",
     "test:all": "pnpm build && vitest run --coverage && node scripts/report.mjs"
   },
   "dependencies": {
