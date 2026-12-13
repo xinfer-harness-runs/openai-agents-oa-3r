@@ -1,7 +1,21 @@
+import { Load } from "./load.js";
+import { hostname } from "node:os";
 import pg from "pg";
 import { Table, type Settings, type Snapshot } from "./table.js";
 
 export class Store {
+  readonly load = new Load();
+  readonly copy = process.env.COPY_NAME || hostname();
+  private sample = setInterval(() => this.load.sample(), 500).unref();
+  health() {
+    return {
+      ok: true,
+      copy: this.copy,
+      cpu: this.load.cpu,
+      memory: this.load.memory,
+      tables: this.tables.size,
+    };
+  }
   readonly db: pg.Pool;
   private tables = new Map<string, Table>();
   private seats = new Map<string, [Table, number]>();
@@ -123,6 +137,7 @@ export class Store {
     return this.seats.get(token);
   }
   async stop() {
+    clearInterval(this.sample);
     await Promise.all([...this.tables.values()].map((t) => t.stop()));
     await this.db.end();
   }

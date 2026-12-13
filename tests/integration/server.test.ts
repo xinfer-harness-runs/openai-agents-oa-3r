@@ -6,7 +6,13 @@ import { connect } from "../fixture";
 import { once } from "node:events";
 import { deck, hint } from "../../src/rules/cards";
 test("health, independent tables, seat privacy, ordered errors and reconnect", async () => {
-  expect(await (await fetch(base + "/health")).json()).toEqual({ ok: true });
+  expect(await (await fetch(base + "/health")).json()).toEqual({
+    ok: true,
+    copy: expect.any(String),
+    cpu: expect.any(Number),
+    memory: expect.any(Number),
+    tables: 0,
+  });
   await once(connect("unknown").socket, "close");
   const [a, b] = await Promise.all([table({ deck: deck() }), table()]);
   const x = connect(a.seatTokens[0]),

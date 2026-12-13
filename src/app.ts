@@ -42,7 +42,7 @@ export async function createApp(
       if (req.method === "GET") {
         if (/^\/api\/(tables\/|matches\/|invitations$)/.test(path))
           return await rooms.read(path, user, json);
-        if (path === "/health") return json(200, { ok: true });
+        if (path === "/health") return json(200, store.health());
         if (path === "/config")
           return json(200, {
             label,
