@@ -36,27 +36,60 @@ export async function proxy(local?: string[]) {
   }, 500);
   let index = 0;
   const choose = () => available[index++ % available.length];
-  const server = createServer((req, res) => {
-    const target = choose();
-    if (!target) {
-      res.writeHead(503).end();
-      return;
+  const server = createServer(async (req, res) => {
+    // Keep at most one API payload so a copy that declined before processing
+    // can be bypassed between health probes.
+    const chunks: Buffer[] = [];
+    let length = 0;
+    try {
+      for await (const chunk of req) {
+        length += chunk.length;
+        if (length > 128000) return res.writeHead(413).end();
+        chunks.push(chunk);
+      }
+    } catch {
+      return res.destroy();
     }
-    const [host, port] = target.split(":");
-    const upstream = request(
-      { host, port, path: req.url, method: req.method, headers: req.headers },
-      (reply) => {
-        res.writeHead(reply.statusCode!, reply.headers);
-        reply.on("error", () => res.destroy());
-        reply.pipe(res);
-      },
-    );
-    upstream.on("error", () => {
-      if (!res.headersSent) res.writeHead(503);
-      res.end();
-    });
-    res.on("close", () => upstream.destroy());
-    req.pipe(upstream);
+    const body = Buffer.concat(chunks);
+    const tried = new Set<string>();
+    function send() {
+      if (res.destroyed) return;
+      const target = choose();
+      if (!target || tried.has(target)) {
+        res.writeHead(503).end();
+        return;
+      }
+      tried.add(target);
+      const [host, port] = target.split(":");
+      const upstream = request(
+        { host, port, path: req.url, method: req.method, headers: req.headers },
+        (reply) => {
+          if (
+            reply.statusCode === 503 &&
+            reply.headers["x-guandan-draining"] === "1"
+          ) {
+            reply.resume();
+            available = available.filter((a) => a !== target);
+            send();
+            return;
+          }
+          res.writeHead(reply.statusCode!, reply.headers);
+          reply.on("error", () => res.destroy());
+          reply.pipe(res);
+        },
+      );
+      if (req.method === "GET")
+        upstream.setTimeout(1500, () => upstream.destroy());
+      upstream.on("error", (err: NodeJS.ErrnoException) => {
+        if (res.headersSent) return res.destroy();
+        // An ambiguous POST failure may already have committed.
+        if (req.method === "GET" || err.code === "ECONNREFUSED") return send();
+        res.writeHead(503).end();
+      });
+      res.once("close", () => upstream.destroy());
+      upstream.end(body);
+    }
+    send();
   });
   server.on("upgrade", (req, client, head) => {
     const target = choose();
