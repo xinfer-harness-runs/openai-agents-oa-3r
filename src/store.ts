@@ -10,15 +10,14 @@ export class Store {
   private validUntil = 0;
   private sample?: NodeJS.Timeout;
   private running?: Promise<void>;
-  private count = 0;
-  onExpired = (ids: Set<string>) => {};
+  onMembers = (ids: Set<string>) => {};
   onLost = () => {};
   get active() {
     return performance.now() < this.validUntil;
   }
 
   async health() {
-    this.count = Number(
+    const tables = Number(
       (
         await this.db.query("select count(*) from ownership where owner=$1", [
           this.generation,
@@ -30,7 +29,7 @@ export class Store {
       copy: this.copy,
       cpu: this.load.cpu,
       memory: this.load.memory,
-      tables: this.count,
+      tables,
     };
   }
   readonly db: pg.Pool;
@@ -52,18 +51,32 @@ export class Store {
       this.address,
     ]);
   }
-  async transaction<T>(fn: (client: pg.PoolClient) => Promise<T>) {
+  async transaction<T>(
+    fn: (client: pg.PoolClient) => Promise<T>,
+    allowMail = false,
+  ) {
     const client = await this.db.connect();
+    // A suspended process must release transaction locks before takeover.
+    let failed = false;
+    const disconnected = () => {
+      failed = true;
+    };
+    client.on("error", disconnected);
     try {
-      await client.query("begin");
+      await client.query(
+        allowMail
+          ? "begin"
+          : "begin; set local idle_in_transaction_session_timeout='2500ms'",
+      );
       const result = await fn(client);
       await client.query("commit");
       return result;
     } catch (error) {
-      await client.query("rollback");
+      if (!failed) await client.query("rollback").catch(disconnected);
       throw error;
     } finally {
-      client.release();
+      client.off("error", disconnected);
+      client.release(failed);
     }
   }
   async init() {
@@ -115,13 +128,9 @@ export class Store {
       this.generation = crypto.randomUUID();
     }
     const start = performance.now();
-    await this.transaction(async (db) => {
+    const members = await this.transaction(async (db) => {
       await db.query("select pg_advisory_xact_lock(51002)");
-      const expired = await db.query(
-        "delete from copies where expires<=clock_timestamp() returning instance",
-      );
-      if (expired.rowCount)
-        this.onExpired(new Set(expired.rows.map((row) => row.instance)));
+      await db.query("delete from copies where expires<=clock_timestamp()");
       await db.query(
         `insert into copies values($1,$2,$3,$4,$5,clock_timestamp()+interval '5 seconds')
       on conflict(instance) do update set cpu=excluded.cpu,memory=excluded.memory,expires=excluded.expires`,
@@ -137,7 +146,9 @@ export class Store {
         `update ownership o set owner=$1 where not exists(select 1 from copies where instance=o.owner)`,
         [this.generation],
       );
+      return (await db.query("select instance from copies")).rows;
     });
+    this.onMembers(new Set(members.map((r) => r.instance)));
     this.validUntil = start + 4800;
     const { rows } = await this.db.query(
       `select snapshot from games join ownership using(id)
@@ -251,6 +262,9 @@ export class Store {
           next,
         ]);
         return true;
+      }).catch((error) => {
+        if (!this.active || owner !== this.generation) return false;
+        throw error;
       });
     });
     this.tables.set(table.id, table);
@@ -269,9 +283,6 @@ export class Store {
     });
     if (local) this.attach(s);
     return s;
-  }
-  get(id: string) {
-    return this.tables.get(id);
   }
   findSeat(token: string) {
     return this.seats.get(token);

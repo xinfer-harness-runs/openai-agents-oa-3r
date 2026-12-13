@@ -204,6 +204,7 @@ export class Rooms {
         await save();
         return [200];
       },
+      action === "invite" && process.env.EMAIL_PROVIDER === "smtp",
     );
     if (game) await this.store.local(id);
     reply(...result);

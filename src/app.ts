@@ -249,8 +249,8 @@ export async function createApp(
       client.destroy();
     }
   });
-  store.onExpired = (ids) => {
-    for (const [client, id] of tunnels) if (ids.has(id)) client.destroy();
+  store.onMembers = (ids) => {
+    for (const [client, id] of tunnels) if (!ids.has(id)) client.destroy();
   };
   const sockets = new Map<string, WebSocket>();
   ws.on("connection", (socket, req) => {
