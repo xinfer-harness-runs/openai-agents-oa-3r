@@ -4,7 +4,7 @@ import { Accounts, emailEnabled, siteKey, normalize } from "./accounts.js";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { WebSocketServer, WebSocket } from "ws";
-import { Store } from "./store.js";
+import { Store, Busy } from "./store.js";
 import { deck, ranks } from "./rules/cards.js";
 
 const validDeck = (cards: unknown) =>
@@ -42,7 +42,11 @@ export async function createApp(
       if (req.method === "GET") {
         if (/^\/api\/(tables\/|matches\/|invitations$)/.test(path))
           return await rooms.read(path, user, json);
-        if (path === "/health") return json(200, store.health());
+        if (path === "/health") return json(200, await store.health());
+        if (/^\/test\/tables\/[^/]+$/.test(path)) {
+          const route = await store.route(path.slice(13));
+          return route ? json(200, { copy: route.name }) : json(404);
+        }
         if (path === "/config")
           return json(200, {
             label,
@@ -55,7 +59,12 @@ export async function createApp(
           );
           return json(
             200,
-            accounts.messages.filter((m) => m.to === email),
+            (
+              await store.db.query(
+                "select message from test_mail where recipient=$1 order by seq",
+                [email],
+              )
+            ).rows.map((r) => r.message),
           );
         }
         if (path.startsWith("/api/users/")) {
@@ -182,7 +191,12 @@ export async function createApp(
       if (!validDeck(data.deck)) return json(400);
       await t.setDeck(data.deck);
       json(200);
-    } catch {
+    } catch (e) {
+      if (e instanceof Busy)
+        return json(503, {
+          error: "busy",
+          message: "All servers are busy. Please try again shortly.",
+        });
       return json(400);
     }
   });

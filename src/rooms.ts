@@ -78,15 +78,18 @@ export class Rooms {
       if (data.private !== true) return reply(400);
       const tableId = randomUUID(),
         host = member(user);
-      await this.store.db.query(
-        "insert into rooms(id,creator,seats,voice) values($1,$2,$3,$4)",
-        [
-          tableId,
-          user.id,
-          JSON.stringify([host, null, null, null]),
-          data.roomVoice !== false,
-        ],
-      );
+      await this.store.transaction(async (db) => {
+        await this.store.reserve(db, tableId);
+        await db.query(
+          "insert into rooms(id,creator,seats,voice) values($1,$2,$3,$4)",
+          [
+            tableId,
+            user.id,
+            JSON.stringify([host, null, null, null]),
+            data.roomVoice !== false,
+          ],
+        );
+      });
       return reply(201, { tableId, seat: 0, seatToken: host.token });
     }
     const route = path.match(
@@ -165,6 +168,7 @@ export class Rooms {
                 origin +
                 "/tables/" +
                 id,
+              db,
             );
           }
           await db.query(
@@ -187,6 +191,10 @@ export class Rooms {
           game.id = id;
           game.tokens = seats.map((s) => (s?.kind === "user" ? s.token : null));
           await db.query("update rooms set started=true where id=$1", [id]);
+          await db.query("update ownership set tokens=$2 where id=$1", [
+            id,
+            game.tokens,
+          ]);
           await db.query("insert into games values($1,$2)", [id, game]);
           return [200, { matchId: game.matchId }];
         }
@@ -197,7 +205,7 @@ export class Rooms {
         return [200];
       },
     );
-    if (game) this.store.attach(game);
+    if (game) await this.store.local(id);
     reply(...result);
   }
 }

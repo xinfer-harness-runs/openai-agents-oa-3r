@@ -73,7 +73,7 @@ export class Table {
   }
   constructor(
     private current: Snapshot,
-    private save: (next: Snapshot) => Promise<void>,
+    private save: (next: Snapshot) => Promise<void | boolean>,
   ) {
     current.game = Object.assign(new Game(), current.game);
   }
@@ -114,7 +114,7 @@ export class Table {
   setDeck(deck: string[]) {
     return this.enqueue(async (next) => {
       next.nextDeck = deck;
-      await this.save(next);
+      if ((await this.save(next)) === false) return;
       this.current = next;
     });
   }
@@ -128,7 +128,7 @@ export class Table {
       );
       delete next.nextDeck;
       next.timeout = null;
-      await this.save(next);
+      if ((await this.save(next)) === false) return;
       this.current = next;
       this.changed();
       return true;
@@ -175,7 +175,7 @@ export class Table {
         if (code) return code;
       }
       next.timeout = timeout;
-      await this.save(next);
+      if ((await this.save(next)) === false) return;
       this.current = next;
       const same =
         (before === "tribute" || before === "returnTribute") &&

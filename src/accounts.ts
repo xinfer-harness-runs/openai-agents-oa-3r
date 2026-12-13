@@ -44,11 +44,19 @@ export type Reply = (status: number, data?: unknown) => void;
 export const normalize = (email: unknown) =>
   typeof email === "string" ? email.trim().toLowerCase() : "";
 export class Accounts {
-  readonly messages: { to: string; subject: string; text: string }[] = [];
   constructor(private store: Store) {}
-  async send(to: string, subject: string, text: string) {
+  async send(
+    to: string,
+    subject: string,
+    text: string,
+    db: Pick<Store["db"], "query"> = this.store.db,
+  ) {
     const message = { to, subject, text };
-    if (process.env.EMAIL_PROVIDER === "test") this.messages.push(message);
+    if (process.env.EMAIL_PROVIDER === "test")
+      await db.query("insert into test_mail(recipient,message) values($1,$2)", [
+        to,
+        message,
+      ]);
     else if (process.env.EMAIL_PROVIDER === "smtp") {
       const transport = nodemailer.createTransport(process.env.SMTP_URL!);
       await transport.sendMail({ ...message, from: process.env.EMAIL_FROM });
