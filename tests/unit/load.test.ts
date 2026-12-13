@@ -20,3 +20,18 @@ test("container shares use total usage over the last five seconds", () => {
   expect(load.cpu).toBeCloseTo(0.9);
   expect(load.memory).toBe(0.81);
 });
+test("half a second of startup load consumes one tenth of a five-second CPU budget", () => {
+  let time = 0;
+  const load = new Load(
+    (key) =>
+      key === "cpu.max"
+        ? "100000 100000"
+        : key === "cpu.stat"
+          ? "usage_usec " + time * 1000
+          : "0",
+    () => time,
+  );
+  time = 500;
+  load.sample();
+  expect(load.cpu).toBeCloseTo(0.1);
+});

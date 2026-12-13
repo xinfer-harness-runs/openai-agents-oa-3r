@@ -39,10 +39,14 @@ export class Load {
     while (this.history.length > 1 && this.history[1].time <= time - 5000)
       this.history.shift();
     const first = this.history[0];
-    if (time > first.time)
-      this.cpu = Math.min(
-        1,
-        Math.max(0, (used - first.used) / (time - first.time)),
-      );
+    // Interpolate the sample straddling the left edge of the window.
+    let baseline = first.used;
+    if (first.time < time - 5000) {
+      const second = this.history[1];
+      baseline +=
+        ((second.used - first.used) * (time - 5000 - first.time)) /
+        (second.time - first.time);
+    }
+    this.cpu = Math.min(1, Math.max(0, (used - baseline) / 5000));
   }
 }
